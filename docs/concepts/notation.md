@@ -372,6 +372,128 @@ regulariser; $\beta$ is the Kaiser parameter, not a background level; $\tau$ a d
 threshold, not a precision or a penalty weight; $\mathbf{T}$ is a matrix, not
 the PSF transform; $m$ and $M$ count blocks, not the mean of a Normal. The context tells which is meant.
 
+## sCMOS noise estimation
+
+The symbols of [ACsN](../algorithms/denoise/acsn.md), which removes the offset and
+gain of an sCMOS camera, estimates the noise level from the frequencies outside the
+OTF, and filters with the block matching of the previous section. The camera
+symbols $\mathbf{g}$, $\mathbf{o}$ and $\boldsymbol{\varepsilon}$ (one value per pixel),
+$\mathrm{NA}$, $\lambda_0$ and $\boldsymbol{\nu}$ are those of the sections above.
+
+| Symbol | Meaning | Unit | In code |
+|---|---|---|---|
+| $\mathbf{m}$ | frame corrected for offset and gain, $(\mathbf{y} - \mathbf{o}) / \mathbf{g}$ | e⁻ | `_frame` |
+| $\boldsymbol{\eta}$, $\sigma_{\mathrm{N}}$ | white Gaussian noise of $\mathbf{m}$, $\mathbf{m} = \boldsymbol{\lambda} + \boldsymbol{\eta}$, and its standard deviation (read noise in electrons plus shot noise) | e⁻ | `ACsN.sigma_`, `sigma=` |
+| $d_{\mathrm{px}}$ | pixel size in the image plane: camera pixel divided by the magnification (written $\Delta$ in docstrings) | length | `pixel_size` |
+| $\nu_c$, $\bar\nu$ | cutoff of the OTF, $2\,\mathrm{NA}/\lambda_0$; cutoff of the camera, `camera_cutoff` times the Nyquist frequency $1/(2 d_{\mathrm{px}})$ | 1 / length | `otf_cutoff`, `camera_cutoff` |
+| $\mathbf{m}_{\mathrm{hp}}$, $\sigma_{\mathrm{hp}}$ | high-pass image outside the OTF, and its standard deviation | e⁻ | `highpass`, `sigma_from_highpass` |
+| $\varrho$ | noise ratio $\sigma_{\mathrm{N}} / \sigma_{\mathrm{hp}}$ | | `noise_ratio` |
+| $S(\mathbf{a}, \mathbf{b})$ | local structure similarity of two images | | `quality_score` |
+| $\mathbf{s}_{\mathrm{N}}$, $\mathbf{s}_{\mathrm{P}}$, $Q$ | structure maps of the Q-score (noisy image against the method noise, and against the denoised image); the score, $-\operatorname{corr}(\mathbf{s}_{\mathrm{N}}, \mathbf{s}_{\mathrm{P}})$ | | `ACsN.quality_` |
+
+The sparse filter uses the symbols of the previous section: $N$, $N_S$, $M$,
+$\lambda_{\mathrm{ht}}$, $N_{\mathrm{har}}$ and $\mathbf{W}$. The paper writes the
+gain $\gamma$, the offset $\beta$ and the patch size $k$. Here $\boldsymbol{\eta}$ is
+a noise, not a weight of the total variation, a natural parameter or an efficiency;
+$\varrho$ is a ratio, not the pupil radius $\rho$; and $\nu_c$ is a frequency in cycles, as
+$\boldsymbol{\nu}$ is.
+
+## Wavelet shrinkage
+
+The symbols of [PURE-LET](../algorithms/denoise/pure-let.md). The data are
+normalised to photoelectrons, and the method estimates the mean squared error
+of its own output from the data (PURE) to choose the weights of a combination of
+thresholds.
+
+| Symbol | Meaning | In code |
+|---|---|---|
+| $\tilde{\mathbf{y}}$, $\tilde\sigma^2$ | data in photoelectrons, $(\mathbf{y} - o)/g$; read-noise variance in photoelectrons², $\sigma^2/g^2$ (as in [Ikoma](../algorithms/deconv/ikoma.md), without the flat field) | |
+| $\boldsymbol{\lambda}$ | noise-free intensity, a fixed vector of expected photoelectrons | |
+| $\mathcal{F}$, $\mathcal{F}_k$, $\mathcal{F}_{\mathrm{low}}$ | denoiser; $k$-th function of the linear expansion of thresholds (LET); its low-pass residual | `pure_let`, `let_basis` |
+| $\mathbf{1}_i$ | vector with 1 at pixel $i$ and 0 elsewhere | |
+| $\hat\epsilon$ | PURE, the unbiased estimate of the mean squared error (Taylor form) | `PureSums.risk` |
+| $\mathbf{D}_{j,b}$, $\bar{\mathbf{D}}_j$, $\mathbf{R}_{j,b}$ | analysis by the wavelet band $b$ and by the scaling filter of level $j$ of the undecimated Haar transform; reconstruction | `haar_uwt` |
+| $\mathbf{w}$, $\bar{\mathbf{w}}$ | wavelet and scaling coefficients of a level | `haar_uwt` |
+| $J$, $j$, $d$, $b$ | number of levels, level, number of transformed axes, orientation band ($1 \ldots 2^d - 1$) | `levels`, `ndim` |
+| $M_j$, $\beta_j$ | redundancy of level $j$, $2^{dj}$; scale $M_j^{-1/2}$ that turns $\bar w$ into a local mean | |
+| $t_j(\bar w)$, $\theta_{j,k}$ | signal-dependent threshold; the two functions of $(w, \bar w)$ of a band | `let_threshold` |
+| $\kappa$ | sharpness of the smooth absolute value $\tanh(\kappa\bar w)\bar w$ | `sharpness` |
+| $a_{j,b,k}$, $K$ | LET coefficients; their number, $2(2^d - 1)J$ | `PureSums.solve` |
+| $\mathbf{G}$, $\hat{\mathbf{c}}$, $\delta_k$ | matrix and right-hand side of the linear system of PURE; derivative terms of $\hat c_k$ | `PureSums.gram`, `.cross`, `.delta` |
+| $T$, $T_j$, $E_{\text{mean}}$ | threshold of the reliability rule; statistic of level $j$, $M_j E_{\text{mean}}$; mean energy of the intensity | `reliability`, `PureSums.active` |
+
+Here $\mathcal{F}$ is a function, not the flat field $\mathbf{f}$; $\beta_j$ is a
+scale, not the Kaiser parameter or a background level; $\theta$ is a
+function of coefficients, not the direction of stripes; $b$ is a band, not a
+baseline; $a$ a coefficient, not a Zernike coefficient; $\mathbf{G}$ a Gram
+matrix, not a group of blocks; $\kappa$ a sharpness, not a noise constant.
+
+## Non-local means
+
+The symbols of [Non-local means](../algorithms/denoise/nl-means.md). A *patch* is
+a square (cubic) neighbourhood centred on a pixel, written as a vector of $K$
+values; unlike a block of BM3D, it is indexed by its centre.
+
+| Symbol | Meaning | In code |
+|---|---|---|
+| $\mathbf{p}_i$, $\mathbf{P}_i$ | patch centred on pixel $i$, $\mathbf{p}_i = \mathbf{P}_i\mathbf{y}$; the operator that cuts it | |
+| $N$, $K$ | side of a patch (odd) and its number of values, $N^d$ ($d$ = 2 or 3 spatial dimensions); the same symbols as for blocks | `patch` |
+| $N_S$, $W_i$ | side of the search window; search window of pixel $i$, clipped to the image | `search` |
+| $\boldsymbol{\omega}$, $a$ | Gaussian window on the patch and its standard deviation in pixels; the sum of $\boldsymbol{\omega}$ is $K$ (`kernel_norm="mean"`) or 1 (`"sum"`) | `patch_kernel`, `a`, `kernel_norm` |
+| $d_{ij}$ | $\boldsymbol{\omega}$-weighted squared distance between the patches at $i$ and $j$ | `patch_distances` |
+| $h$ | filtering parameter of the weights $\exp(-d_{ij}/h^2)$, in the units of the data (default $10\sigma\sqrt{K/49}$, $10\sigma$ for $7 \times 7$ patches); local to this section (the PSF or the grid spacing elsewhere) | `h` |
+| $w_{ij}$, $Z_i$ | weight of pixel $j$ (an index of pixels here, of basis functions elsewhere) in the estimate of $i$, and its normalising constant, $\sum_j w_{ij} = 1$ | |
+| $\mathbf{t}$ | offset in the search window, $j = i + \mathbf{t}$ | `search_offsets` |
+
+Here $\boldsymbol{\omega}$ is a window on the patch, as the Kaiser window of the aggregation of BM3D is on
+a block, and not an angular frequency; $w_{ij}$ is a weight between two pixels, not the pixel weights $\mathbf{w}_s$ of a
+shift-variant model; $\mathbf{t}$ is an offset, not an iteration.
+## Total-variation denoising
+
+The symbols of [ROF](../algorithms/denoise/rof.md). The data, the image and the noise
+are $\mathbf{y}$, $\mathbf{x}$ and $\boldsymbol\varepsilon$ as in the
+[image formation](#image-formation) section.
+
+| Symbol | Meaning | In code |
+|---|---|---|
+| $M$ | number of pixels of an image, $M = \lvert\Omega\rvert$ | `data.numel()` |
+| $\mathrm{TV}(\mathbf{x})$ | isotropic total variation, $\sum_j \lVert(\nabla\mathbf{x})_j\rVert_2$ | `tv_denoise` |
+| $\lambda$ | weight of the data term of the penalised problem $\mathrm{TV}(\mathbf{x}) + \tfrac\lambda2\lVert\mathbf{x} - \mathbf{y}\rVert^2$; the Lagrange multiplier of the noise constraint $\lVert\mathbf{x} - \mathbf{y}\rVert^2 \le M\sigma^2$ | `lam`, `TVResult.lam` |
+| $\omega_j$, $w_a$ | pixel weights of the data term; weights of the differences along axis $a$ in the total variation | `weights`, `axis_weights` |
+| $\mathbf{p}$ | dual field of the total variation, $\lVert\mathbf{p}_j\rVert_2 \le 1$, with $\lambda(\mathbf{x} - \mathbf{y}) = -\nabla^\top\mathbf{p}$ | `duals` of `chambolle_pock` |
+| $\mathbf{K}$, $F$, $G$, $\mathbf{v}$, $\bar{\mathbf{x}}$ | operator, dual and primal functions, dual variable and extrapolated iterate of $\min_{\mathbf{x}} G(\mathbf{x}) + F(\mathbf{K}\mathbf{x})$ | `op`, `dual`, `primal` of `chambolle_pock` |
+| $\tau_{\mathrm{p}}$, $\tau_{\mathrm{d}}$, $\theta$ | primal and dual steps (written $\tau$ and $\sigma$ by Chambolle and Pock) and extrapolation parameter | `tau`, `sigma` |
+| $\kappa$ | scale of the data term in data units, that sets the split of the steps ($\sigma/(8\sqrt{\bar\omega})$ for the noise constraint); not the constant of the default weights | |
+| $\gamma$ | strong-convexity modulus of $G$ in `chambolle_pock` (not the step of `primal_dual`) | `strong_convexity` |
+
+Here $\sigma$ is always the standard deviation of the noise, never the dual step, and
+$\mathbf{p}$ a dual field, not a block of block matching; $\mathbf{v}$ is the dual variable
+$\mathbf{v}_r$ of `primal_dual`. The context tells which is meant.
+
+## Noise correction of sCMOS images
+
+The symbols of [NCS](../algorithms/denoise/ncs.md). The data in electrons
+$\tilde{\mathbf{y}}$ and the read-noise variance in electrons² $\tilde\sigma^2$ are
+those of the [Optimisation](#optimisation) section; the camera maps $\mathbf{o}$,
+$\mathbf{g}$, $\boldsymbol\sigma^2$ and the optics $\mathrm{NA}$, $\lambda_0$ are
+those of the sections on [image formation](#image-formation) and [optics](#optics).
+
+| Symbol | Meaning | In code |
+|---|---|---|
+| $\mathbf{x}$, $\hat{\mathbf{x}}$ | image in electrons that the camera sees (the paper's $\mu$, the effective photon count), and its estimate | the result of `ncs`, `apply` |
+| $d$ | pixel size in the object plane, in the unit of $\lambda_0$ (the paper's $\Delta$; not the dark field $\mathbf{d}$) | `pixel_size` |
+| $M$, $L$ | side of a segment, and of the padded segment, $L = M + 2$ (the paper also calls the mask $M$) | `segment`, `segment_bounds` |
+| $\mathbf{F}$, $\mathbf{k} = (k_x, k_y)$, $k_r$ | unitary 2-D discrete Fourier transform of a segment; spatial frequency in cycles per unit length and its modulus | `ncs_mask` |
+| $\mathbf{m}$, $\mathbf{Q}$ | OTF mask on the frequency grid (the paper's $M(k_x, k_y)$), between 0 and 1; $\mathbf{Q} = \mathbf{F}^{\dagger}\operatorname{diag}(\mathbf{m}^{\odot 2})\mathbf{F}$ | `ncs_mask`, `mask=` |
+| $\beta$, $T$, $k_{\mathrm{lo}}$, $k_{\mathrm{hi}}$ | roll-off and period of the raised-cosine mask, and the edges of its transition band, $(1 \mp \beta)/(2T)$; local to this section | `raised_cosine(beta, period)` |
+| $\mathrm{LL}_{\mathrm{s}}$, $E_{\mathrm{N}}$ | simplified negative log-likelihood (shifted Poisson) and noise contribution outside the OTF (the paper's $LL_S$ and $\sigma_N$) | `ncs_objective` |
+| $J$, $\alpha$ | cost $\mathrm{LL}_{\mathrm{s}} + \alpha E_{\mathrm{N}}$ (the paper's $f$), and the weight of the noise contribution | `ncs_objective`, `alpha` |
+
+Here $\alpha$ is a weight, not the semi-aperture of the objective or a Dirichlet
+concentration; $\beta$ is a roll-off, not a background level or the Kaiser
+parameter; $E_{\mathrm{N}}$ is an energy, and $\mathrm{LL}_{\mathrm{s}}$ a cost, not a
+distribution. The paper's $\gamma$ is $\tilde\sigma^2$ here, not a gain or a step size.
+
 ## Views
 
 | Symbol | Meaning | In code |
