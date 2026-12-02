@@ -18,6 +18,20 @@ Estimators of the flat field, dark field and per-frame baseline, and the correct
         - Likar
         - KaskFlatField
 
+### Flat-field prior of the gamma mixture
+
+[`GammaMixture`][optix.shading.GammaMixture] writes log f = Φθ in a
+separable DCT basis (`order=(ky, kx)`) with the Gaussian prior
+½·θᵀ·diag(b)·θ, b the bending energy of each basis function
+([`dct_bending`][optix.basis.dct_bending]). A scalar `lam=λ` gives
+b = λ(κy + κx)², the isotropic energy ∂⁴y + 2∂²y∂²x + ∂⁴x. Per-axis weights
+`lam=(λy, λx)` give b = (√λy κy + √λx κx)², the energy of √λy ∂²y + √λx ∂²x;
+a zero weight leaves that axis unpenalised (e.g. `lam=(1, 0)`: ∂⁴y only),
+so log f is constrained along it only by the truncation `order` and by the
+data. An `order` entry of 0 or `math.inf` uses one basis function per pixel
+along that axis; the θ step is dense in the ky·kx coefficients, which are
+limited to 4096.
+
 ### Overlapping tiles
 
 Integer tile positions for [`GammaMixture`][optix.shading.GammaMixture]

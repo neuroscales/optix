@@ -63,6 +63,9 @@ __all__ = [
 
 HCC, GC, XU, G1, AU, HVV, GV, WU, G2, BU = range(10)
 NSTATS = 10
+# Largest number ky·kx of coefficients of log f: the θ step builds and
+# solves a dense (ky·kx)² Fisher system (134 MB in float64 at this size).
+MAX_THETA = 4096
 
 _DIRICHLET_BOUNDS = (1e-3, 1e3)
 _DIRICHLET_ITER = 32
@@ -144,7 +147,7 @@ class Prior:
     params: Tensor  # (K, P) parameters of the tissue classes
     v: Tensor | None  # prior variance of an empty pixel
     v_dof: float
-    lam: float
+    lam: float  # scale of `MixtureFit.bending` (1 with per-axis weights)
     gain_sd: float
 
 
@@ -199,14 +202,14 @@ class MixtureFit:
         component: Component,
         nclass: int,
         noise: str,
-        order: tuple[int, int],
+        order: tuple[int | None, int | None],
         gain: float,
         quantization: float,
         alpha: Tensor,
         params: Tensor,
         v_prior: float | None,
         v_dof: float,
-        lam: float,
+        lam: float | tuple[float, float],
         gain_sd: float,
         backend: dict,
         overlap: Overlap | None = None,
@@ -226,10 +229,31 @@ class MixtureFit:
         self.dq = self.quantization**2 / 12
         self.numel = math.prod(sample) * math.prod(spatial)
         height, width = spatial
-        order = (min(order[0], height), min(order[1], width))
+        # None: as many basis functions as pixels along that axis
+        order = tuple(
+            n if k is None else min(k, n)
+            for k, n in zip(order, (height, width), strict=True)
+        )
+        size = math.prod(order)
+        if size > MAX_THETA:
+            raise ValueError(
+                f"order {order} gives {size} coefficients of log f on a "
+                f"{height}×{width} picture; the θ step solves a dense "
+                f"system of that size (memory ∝ size², time ∝ size³), "
+                f"limited to {MAX_THETA} coefficients. Use a smaller order."
+            )
         self.by = dct_basis(height, order[0], **backend)
         self.bx = dct_basis(width, order[1], **backend)
-        self.bending = dct_bending(spatial, order, order=2, **backend)
+        if isinstance(lam, int | float):
+            # ½·λ·θᵀ diag(bending)·θ, bending of ∂²y + ∂²x
+            self.bending = dct_bending(spatial, order, order=2, **backend)
+        else:
+            # ½·θᵀ diag(bending)·θ, bending of √λy ∂²y + √λx ∂²x
+            weight = [math.sqrt(float(w)) for w in lam]
+            self.bending = dct_bending(
+                spatial, order, order=2, weight=weight, **backend
+            )
+            lam = 1.0
         v = None if v_prior is None else torch.as_tensor(v_prior, **backend)
         self.prior = Prior(
             alpha=alpha.to(**backend),

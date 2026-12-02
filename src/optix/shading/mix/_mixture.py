@@ -269,7 +269,7 @@ class GammaMixture(Estimator):
         *,
         nclass: int | None = None,
         noise: str | None = None,
-        order: int | tuple[int, int] | None = None,
+        order: float | tuple[float, float] | None = None,
         gain: float | None = None,
         nodes: int | None = None,
         nu_bounds: tuple[float, float] | None = None,
@@ -287,7 +287,7 @@ class GammaMixture(Estimator):
         concentration: float | tuple[float, ...] | None = None,
         v_prior: float | None = None,
         v_dof: float | None = None,
-        lam: float | None = None,
+        lam: float | tuple[float, float] | None = None,
         overlap: TileOverlap | object | None = None,
         faithful: bool = True,
         dtype: torch.dtype | str | None = None,
@@ -306,7 +306,13 @@ class GammaMixture(Estimator):
             the default) or v (`"constant"`, no shot noise; g is unused).
         order : int or (int, int)
             Number of DCT basis functions of log f along each spatial
-            axis. Default (8, 8).
+            axis (y, x). 0 or `math.inf` along an axis means as many as
+            pixels along it (resolved against the picture shape of each
+            fit, including the binned mosaic of `TileOverlap(coarse=...)`).
+            The θ step solves a dense system in the ky·kx coefficients,
+            so their number is limited to 4096 (e.g. a full-resolution
+            64 × 64 picture, or `order=(inf, 8)` up to 512 rows); a
+            larger order raises a ValueError. Default (8, 8).
         gain : float, optional
             Nominal gain g in ADU per electron. Default: the (mean) gain
             of an initial `SensorEstimate`, else 1.
@@ -365,8 +371,23 @@ class GammaMixture(Estimator):
         v_dof : float
             Strength of the prior on v, as a number of pseudo-observations
             (0 disables it). Default 5.
-        lam : float
-            Precision λ of the bending-energy prior on log f. Default 1.
+        lam : float or (float, float)
+            Precision of the bending-energy prior on log f = Φθ, which is
+            ½·θᵀ·diag(b)·θ with b the energy of each DCT function under
+            an operator diagonal in the DCT basis. A float λ: λ times the
+            isotropic bending energy ‖Δ log f‖² = ∂⁴y + 2∂²y∂²x + ∂⁴x
+            (in the DCT basis, b = λ(κy + κx)²). A pair (λy, λx): the
+            energy of the weighted Laplacian √λy ∂²y + √λx ∂²x,
+            b = (√λy κy + √λx κx)², which is λy ∂⁴y + 2√(λy λx) ∂²y∂²x +
+            λx ∂⁴x; (λ, λ) is the same as λ. A zero weight leaves that
+            axis unpenalised: `lam=(1, 0)` penalises ∂²y only (b = κy²),
+            so log f is smoothed along y but not along x. Along an
+            unpenalised axis, log f is then constrained only by the
+            truncation of the basis (the `order` along that axis), and
+            identified only by the data: with `lam=(1, 0)` and `order` 0
+            or inf along x, log f may change arbitrarily from one column
+            to the next (each column stays smooth along y), as determined
+            by the tissue signal of that column alone. Default 1.
         overlap : TileOverlap or array-like, optional
             Integer positions of overlapping tiles: a
             [`TileOverlap`][optix.shading.mix.TileOverlap] (from
@@ -406,14 +427,38 @@ class GammaMixture(Estimator):
         self.quantization_: Tensor | None = None
 
     # -- helpers -----------------------------------------------------------
-    def _order(self) -> tuple[int, int]:
+    def _order(self) -> tuple[int | None, int | None]:
+        """Order along (y, x); None: one function per pixel."""
         order = self.options["order"]
-        if isinstance(order, int | np.integer):
-            return (int(order), int(order))
-        order = tuple(int(k) for k in order)
+        if isinstance(order, int | float | np.integer | np.floating):
+            order = (order, order)
+        order = tuple(order)
         if len(order) != 2:
-            raise ValueError(f"order must be an int or a pair: {order}")
-        return order
+            raise ValueError(f"order must be a number or a pair: {order}")
+        out = []
+        for k in order:
+            k = float(k)
+            if k == 0 or k == math.inf:
+                out.append(None)
+            elif k > 0 and k.is_integer():
+                out.append(int(k))
+            else:
+                raise ValueError(
+                    f"order entries must be positive integers, 0 or inf: {k}"
+                )
+        return tuple(out)
+
+    def _lam(self) -> float | tuple[float, float]:
+        lam = self.options["lam"]
+        if isinstance(lam, int | float | np.integer | np.floating):
+            lam = float(lam)
+            if not lam >= 0:
+                raise ValueError(f"lam must be non-negative: {lam}")
+            return lam
+        lam = tuple(float(w) for w in lam)
+        if len(lam) != 2 or any(not w >= 0 for w in lam):
+            raise ValueError(f"lam must be >= 0 or a pair of them: {lam}")
+        return lam
 
     def _split(self, data: ArrayLike) -> tuple[ArrayLike, Layout]:
         """Raw array and layout, with two spatial axes."""
@@ -464,7 +509,7 @@ class GammaMixture(Estimator):
             params=torch.ones(nclass, len(component.names)),
             v_prior=opt["v_prior"],
             v_dof=float(opt["v_dof"]),
-            lam=float(opt["lam"]),
+            lam=self._lam(),
             gain_sd=0.1,
             backend=backend,
             overlap=overlap,

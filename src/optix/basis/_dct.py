@@ -54,6 +54,7 @@ def dct_bending(
     *,
     order: int = 2,
     spacing: float | Sequence[float] = 1.0,
+    weight: float | Sequence[float] | None = None,
     dtype: torch.dtype | str | None = None,
     device: torch.device | str | None = None,
 ) -> Tensor:
@@ -71,6 +72,15 @@ def dct_bending(
     (π j / (n h))²) so that, for `order=1`, the penalty equals the
     finite-difference energy exactly; both agree at low frequencies.
 
+    With per-dim weights w_d, the operator is the weighted Laplacian
+    L = ∑_d w_d ∂²_d and the weight of a coefficient is (∑_d w_d κ_{j_d})ᵐ
+    (still diagonal: the DCT-II functions are eigenfunctions of each ∂²_d).
+    For m = 2 and two dims this is w_y² ∂⁴_y + 2 w_y w_x ∂²_y∂²_x +
+    w_x² ∂⁴_x: a zero weight drops every term that involves that dim, so
+    w = (1, 0) penalises ∂²_y only (κ_y², no cross term), and the
+    coefficients that are constant along y are left unpenalised. Equal
+    weights w give w^m times the isotropic energy.
+
     Parameters
     ----------
     shape : sequence of int
@@ -81,6 +91,9 @@ def dct_bending(
         Derivative order (1 = membrane, 2 = bending).
     spacing : float or sequence of float
         Sample spacing along each dim.
+    weight : float or sequence of float, optional
+        Non-negative weight w_d of the second derivatives along each dim
+        (default: 1 for every dim).
     dtype, device : optional
         Output dtype and device (default: from the configuration).
 
@@ -100,11 +113,21 @@ def dct_bending(
         raise ValueError("spacing must have one value per dim")
     if order < 0:
         raise ValueError(f"order must be >= 0, got {order}")
+    if weight is not None:
+        if isinstance(weight, int | float):
+            weight = [float(weight)] * len(shape)
+        weight = [float(w) for w in weight]
+        if len(weight) != len(shape):
+            raise ValueError("weight must have one value per dim")
+        if any(not w >= 0 for w in weight):
+            raise ValueError(f"weight must be non-negative, got {weight}")
     backend = resolve_backend(dtype, device)
     total = torch.zeros(k, dtype=torch.float64)
     for d, (n, kd, h) in enumerate(zip(shape, k, spacing, strict=True)):
         j = torch.arange(kd, dtype=torch.float64)
         lam = (2 - 2 * torch.cos(math.pi * j / n)) / (h * h)
+        if weight is not None:
+            lam = lam * weight[d]
         view = [1] * len(shape)
         view[d] = kd
         total = total + lam.view(view)
