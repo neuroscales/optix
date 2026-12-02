@@ -1020,18 +1020,18 @@ def _tiles(
     bright=1.0,
     fade=0.0,
     amp=200.0,
-    xstep=0,
+    x_step=0,
     order=(4, 4),
 ):
     """(tile, x, y, z) tiles of one scene whose brightness varies along y.
 
     Tile t is dimmed by exp(−fade·t) (a uniform per-tile fade), and
-    starts `xstep`·t frames into the scene along x. The true log f is
+    starts `x_step`·t frames into the scene along x. The true log f is
     projected onto the DCT basis of `order` (that of `_tile_fit`): a truth
     outside the model's span measures basis truncation, which the precise
     flat ratios of the overlaps amplify along weakly identified modes.
     """
-    nx = X + xstep * (ntiles - 1)
+    nx = X + x_step * (ntiles - 1)
     g = torch.Generator().manual_seed(seed)
     total = step * (ntiles - 1) + H
     yy = torch.arange(total, dtype=torch.float64)
@@ -1055,7 +1055,7 @@ def _tiles(
     logm = by @ (by.T @ logm @ bx) @ bx.T
     out = []
     for t in range(ntiles):
-        f = u[t * xstep : t * xstep + X, t * step : t * step + H]
+        f = u[t * x_step : t * x_step + X, t * step : t * step + H]
         e = math.exp(-fade * t) * logm.exp() * f
         e = e / gain
         y_ = 100 + gain * torch.poisson(e, generator=g)
@@ -1120,7 +1120,7 @@ def test_overlap_improves_flat_field(seed):
 
 def test_overlap_with_frame_shifts_in_a_fit():
     # tiles that also move by 2 frames along x per step
-    data, logm = _tiles(seed=0, xstep=2)
+    data, logm = _tiles(seed=0, x_step=2)
     errors = []
     for ov in (None, TileOverlap(step=(2, 16, 0), axis="t")):
         flat = _tile_fit(data, ov).estimates["shading"].flat.double()
@@ -1293,8 +1293,8 @@ def test_tile_gain_removes_fade_ramp(fade):
         return (flat.log() - logm).abs().mean().item()
 
     base = error(_tile_fit(clean, TileOverlap(step=(0, 16, 0))))
-    nogain = _tile_fit(data, TileOverlap(step=(0, 16, 0)))
-    plain = error(nogain)
+    no_gain = _tile_fit(data, TileOverlap(step=(0, 16, 0)))
+    plain = error(no_gain)
     est = _tile_fit(data, TileOverlap(step=(0, 16, 0), fit_gain=True))
     # without gains the fade becomes a ramp of f (measured ≈ 0.025 and
     # 0.049 against ≈ 0.0095 without fade, truth in the span of the
@@ -1312,7 +1312,7 @@ def test_tile_gain_removes_fade_ramp(fade):
     # within the suite (in the working dtype), with or without gains. The
     # gains must not make it materially worse than the fit without them.
     drops = []
-    for fit in (nogain, est):
+    for fit in (no_gain, est):
         objective = torch.tensor(fit.history.objective, dtype=torch.float64)
         drops.append((-objective.diff()).max() / objective.abs().max())
     assert drops[1] < max(3 * drops[0], 1e-2)

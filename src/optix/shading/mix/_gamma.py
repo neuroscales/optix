@@ -427,17 +427,19 @@ def shared_mode(
         return joint_quadratic(V).clamp_min_(tiny)
 
     single = cubic_mode(R0, V, B, gain, nu, beta, dq)  # (S, n, h, w)
-    ubar = single.mean(0)
-    cands = torch.cat([single, joint_quadratic(V + gain * B * ubar)[None]])
-    cands = cands.clamp_min_(tiny)
+    u_mean = single.mean(0)
+    candidates = torch.cat(
+        [single, joint_quadratic(V + gain * B * u_mean)[None]]
+    )
+    candidates = candidates.clamp_min_(tiny)
     L = torch.stack(
         [
             _shared_terms(c, R0, V, B, gain, nu, beta, dq, full)[0]
-            for c in cands.unbind(0)
+            for c in candidates.unbind(0)
         ]
     )
     L = torch.where(L.isnan(), -math.inf, L)
-    U = cands.gather(0, L.argmax(0, keepdim=True))[0]
+    U = candidates.gather(0, L.argmax(0, keepdim=True))[0]
     Lu, G, F, H = _shared_terms(U, R0, V, B, gain, nu, beta, dq, full)
     for _ in range(newton):
         d1 = (U * G).add_(nu).sub_(beta * U)  # l′(τ)

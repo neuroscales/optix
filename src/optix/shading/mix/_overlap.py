@@ -344,11 +344,11 @@ class OverlapStats:
         gains = self.gains
         a = self.log_gain(logm).tolist()
         total = 0.0
-        for si, sj, (sw, swd, swdd), i, j in self.terms.values():
+        for si, sj, (sw, swd, swd2), i, j in self.terms.values():
             delta = self._delta(logm, si, sj).to(sw)
             if gains:
                 delta = delta + (a[i] - a[j])
-            q = sw * delta.square() - 2 * swd * delta + swdd
+            q = sw * delta.square() - 2 * swd * delta + swd2
             total -= 0.5 * q.sum().item()
         return total
 

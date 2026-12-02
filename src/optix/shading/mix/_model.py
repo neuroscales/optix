@@ -393,7 +393,7 @@ class MixtureFit:
         """
         ov, prm = self.overlap, self.param
         sp, rest = self._sp, self._rest
-        loga = self._log_tile_gain()
+        log_gain = self._log_tile_gain()
         for cell in ov.scene.cells:
             S = len(cell.tiles)
             local = [list(cell.local(ov.positions[t])) for t in cell.tiles]
@@ -408,7 +408,7 @@ class MixtureFit:
                 blocks = [(b, min(b + step, n)) for b in range(0, n, step)]
             else:
                 lead, blocks = None, [(0, 1)]
-            gains = loga[list(cell.tiles)].exp()
+            gains = log_gain[list(cell.tiles)].exp()
             C = torch.stack([prm.C[p] for p in pix])[:, None]
             V = torch.stack([prm.V[p] for p in pix])[:, None]
             B = torch.stack([prm.M[p] for p in pix])[:, None]

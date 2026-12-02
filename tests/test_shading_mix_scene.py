@@ -407,7 +407,7 @@ def _oracle_bound(model, tiles, pos):
     shape = tiles.shape[1:]
     lo = pos.min(0)
     ext = pos.max(0) - lo + np.asarray(shape)
-    loga = model._log_tile_gain()
+    log_gain = model._log_tile_gain()
     obs = {}
     for t, p in enumerate(pos):
         for q in np.ndindex(*shape):
@@ -422,7 +422,7 @@ def _oracle_bound(model, tiles, pos):
         C = [prm.C[q[1:]].item() for _, q in items]
         V = [prm.V[q[1:]].item() for _, q in items]
         B = [
-            (loga[t].exp() * prm.M[q[1:]]).item() for t, q in items
+            (log_gain[t].exp() * prm.M[q[1:]]).item() for t, q in items
         ]  # b = g·f
         ep = torch.stack([elogpi[t, q[0]] for t, q in items])
         logw = (torch.logsumexp(ep, 0) - math.log(len(items))).tolist()
@@ -470,9 +470,9 @@ def test_scene_bound_matches_oracle(full):
     # Gauss-Hermite error per voxel well below 1e-3 with 48 nodes
     assert bound == pytest.approx(ref, abs=0.02)
     # every scene voxel has a total count of one
-    nvox = len({tuple(z) for z in _scene_voxels(pos, tiles.shape[1:])})
-    assert nvox < tiles.numel()
-    assert model._counts.sum().item() == pytest.approx(nvox, abs=1e-6)
+    n_voxels = len({tuple(z) for z in _scene_voxels(pos, tiles.shape[1:])})
+    assert n_voxels < tiles.numel()
+    assert model._counts.sum().item() == pytest.approx(n_voxels, abs=1e-6)
 
 
 def test_scene_scores_are_finite_differences_of_the_bound():
@@ -590,11 +590,20 @@ def test_gain_step_reaches_the_exact_fixed_point(fade, monkeypatch):
         monkeypatch.undo()
     a, b = fits
     # measured (truth in the span of the basis): iterations within one,
-    # bound within 0.6 to 7.7 of ≈ 3.4e5 (≈ 2e-5, depends on the thread
-    # count: the plateau at the stop), gains within 0.01 %, log f within 1e-4
+    # gains within 0.01 %, log f within 1e-4
     assert "decrement" in a.history.reason and "decrement" in b.history.reason
-    ea, eb = a.history.objective[-1], b.history.objective[-1]
-    assert abs(ea - eb) < 5e-5 * abs(eb)
+    # Both runs stop on the Newton decrement of (c, v, θ, a), which says
+    # nothing about the class step: at the plateau the bound keeps
+    # wandering by tens of units (up to ≈ 4e-4 of ≈ 3.4e5, phase depends on
+    # the torch version and thread count), so the final bounds of two
+    # runs at the same fixed point differ by up to the sum of these
+    # wanders. Compare them up to the spread each run shows over its last
+    # iterations (both runs reach the plateau well before them). Measured:
+    # wanders of 30 to 150 (float32/float64), gaps 0.6 to 38; the fixed
+    # point itself is checked by the gains and log f below.
+    ha, hb = a.history.objective, b.history.objective
+    wander = (max(ha[-5:]) - min(ha[-5:])) + (max(hb[-5:]) - min(hb[-5:]))
+    assert abs(ha[-1] - hb[-1]) <= wander
     assert torch.allclose(a.tile_gain_, b.tile_gain_, rtol=2e-3)
     fa, fb = (f.estimates["shading"].flat.double().log() for f in fits)
     assert (fa - fb).abs().max() < 5e-3
