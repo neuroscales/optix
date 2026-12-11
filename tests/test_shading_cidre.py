@@ -209,3 +209,49 @@ def test_init_and_limits():
     assert (a.flat - b.flat).abs().max() < 1e-3
     c = CIDRE(zero_light_limits=(0.0, 5.0)).fit(data)
     assert c.zero_light_.max() < 5.5
+
+
+def test_curvature_axes_filter():
+    y, x = torch.meshgrid(
+        torch.arange(20.0, dtype=torch.float64),
+        torch.arange(24.0, dtype=torch.float64),
+        indexing="ij",
+    )
+    # each axis gives its own second derivative of y² + 3 x²
+    f = y**2 + 3 * x**2
+    inner = (slice(8, 12), slice(8, 12))
+    ones = torch.ones(4, 4, dtype=torch.float64)
+    torch.testing.assert_close(normalized_log(f, 2.0, (0,))[inner], 8 * ones)
+    torch.testing.assert_close(normalized_log(f, 2.0, (1,))[inner], 24 * ones)
+    torch.testing.assert_close(
+        normalized_log(f, 2.0, (0,)) + normalized_log(f, 2.0, (1,)),
+        normalized_log(f, 2.0),
+    )
+    # curvature along the other axis is not seen at all
+    assert normalized_log(x**2, 2.0, (0,)).abs().max() < 1e-10
+    assert normalized_log(y**2, 2.0, (1,)).abs().max() < 1e-10
+
+
+def test_curvature_axes_options():
+    assert CIDRE(curvature_axes=[0, 1]).is_faithful
+    assert CIDRE(curvature_axes=(-1, -2)).options["curvature_axes"] == (0, 1)
+    c = CIDRE(curvature_axes=-1)
+    assert c.options["curvature_axes"] == (1,) and not c.is_faithful
+    for bad in ((), (2,), (0, 0), (0, -2)):
+        with pytest.raises(ValueError, match="curvature_axes"):
+            CIDRE(curvature_axes=bad)
+
+
+def test_curvature_axes_fit():
+    # a gain with sharp stripes along x that a 2-D smoothness prior blurs
+    data, truth = make_stack(n=400, shape=(32, 32), seed=3)
+    stripes = 1 + 0.15 * torch.cos(torch.arange(32.0, dtype=torch.float64))
+    striped = data * stripes  # the gain varies column to column (axis 1)
+    flat = truth.flat * stripes
+
+    def error(axes):
+        c = CIDRE(curvature_axes=axes, dtype=torch.float64).fit(striped)
+        est = c.estimates["shading"].flat
+        return (est / est.mean() - flat / flat.mean()).abs().mean()
+
+    assert error((0,)) < 0.7 * error((0, 1))

@@ -43,6 +43,7 @@ _PRESET: dict[str, object] = {
     "tol": 1e-9,
     "init_method": "pivot",
     "normalize_fit": False,
+    "curvature_axes": (0, 1),
 }
 
 
@@ -77,6 +78,18 @@ def _working_shape(
     if long <= size:
         return None
     return (max(1, round(H * size / long)), max(1, round(W * size / long)))
+
+
+def _curvature_axes(given: int | Sequence[int]) -> tuple[int, ...]:
+    """Validate `curvature_axes`: sorted, non-negative, non-empty."""
+    raw = (given,) if isinstance(given, int) else tuple(given)
+    axes = tuple(sorted({a % 2 for a in raw if a in (-2, -1, 0, 1)}))
+    if not axes or len(axes) != len(raw):
+        raise ValueError(
+            "curvature_axes must be a non-empty subset of the spatial "
+            f"axes (0, 1): {given!r}"
+        )
+    return axes
 
 
 def _log_filters(sigma: float, dtype: torch.dtype, device: object) -> tuple:
@@ -118,11 +131,15 @@ def _odd_pad(x: Tensor, r: int, dim: int) -> Tensor:
     return x
 
 
-def normalized_log(v: Tensor, sigma: float) -> Tensor:
+def normalized_log(
+    v: Tensor, sigma: float, axes: Sequence[int] = (0, 1)
+) -> Tensor:
     """Scale-normalised Laplacian of Gaussian σ² ∇²G_σ ∗ f of a 2-D map.
 
     Separable, the borders extended by point reflection: constant and
-    linear maps give 0.
+    linear maps give 0. `axes` selects the second derivatives that are
+    summed: (0, 1) is the Laplacian, (0,) gives σ² ∂²G_σ/∂y² ∗ f only
+    (still smoothed by G_σ along axis 1) and (1,) σ² ∂²G_σ/∂x² ∗ f.
     """
     r, g, g2 = _log_filters(sigma, v.dtype, v.device)
     k = g.numel()
@@ -132,8 +149,11 @@ def normalized_log(v: Tensor, sigma: float) -> Tensor:
         shape = (1, 1, k, 1) if dim == 2 else (1, 1, 1, k)
         return F.conv2d(_odd_pad(t, r, dim), kernel.view(shape))
 
-    gy, g2y = conv(x, g, 2), conv(x, g2, 2)
-    out = conv(g2y, g, 3) + conv(gy, g2, 3)
+    out = 0
+    if 0 in axes:
+        out = out + conv(conv(x, g2, 2), g, 3)
+    if 1 in axes:
+        out = out + conv(conv(x, g, 2), g2, 3)
     return sigma**2 * out[0, 0]
 
 
@@ -169,10 +189,13 @@ def cidre_energy(
     barrier_width: float,
     scales: Sequence[float],
     normalize_fit: bool = False,
+    curvature_axes: Sequence[int] = (0, 1),
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """Energy of Eq. 9 and its terms (Eqs. 10-14).
 
     With `normalize_fit`, E_f is divided by the number K of quantiles.
+    `curvature_axes` selects the second derivatives of Eᵣ (see
+    [`normalized_log`][optix.shading._cidre.normalized_log]).
     """
     w = cauchy_width
     r = problem.Qp[:, None, None] * v + bp - problem.qp
@@ -182,7 +205,7 @@ def cidre_energy(
     nT = len(scales)
     Er = v.new_zeros(())
     for t in scales:
-        Er = Er + ((normalized_log(v, t) / nT) ** 2).sum()
+        Er = Er + ((normalized_log(v, t, curvature_axes) / nT) ** 2).sum()
     b = bp - v * problem.Q_med + problem.q_med
     Ez = ((v * ZQ + b - Zq) ** 2).sum()
     lo, hi = problem.alpha
@@ -320,6 +343,15 @@ class CIDRE(Estimator):
         `normalize_fit=True` divides E_f by the number K of quantiles (the
         λ then weigh 1/K as much data).
 
+    !!! note "Extension: one-axis smoothness (off by default)"
+        Eᵣ penalises the Laplacian t² (∂²/∂y² + ∂²/∂x²) Gₜ ∗ f, the
+        sum of the second derivatives along both spatial axes.
+        `curvature_axes=(0,)` keeps only t² ∂²Gₜ/∂y² ∗ f (axis 0, still
+        smoothed by Gₜ along axis 1) and `(1,)` only t² ∂²Gₜ/∂x² ∗ f.
+        The gain is then not regularised along the other axis and may
+        vary freely there, e.g. stripes of a light sheet along that axis.
+        Axes are the spatial axes in layout order.
+
     Attributes
     ----------
     estimates : dict
@@ -377,6 +409,7 @@ class CIDRE(Estimator):
         tol: float | None = None,
         init_method: str | None = None,
         normalize_fit: bool | None = None,
+        curvature_axes: Sequence[int] | None = None,
         faithful: bool = True,
         dtype: torch.dtype | str | None = None,
         device: torch.device | str | None = None,
@@ -441,12 +474,19 @@ class CIDRE(Estimator):
         normalize_fit : bool
             Divide E_f by the number of quantiles (extension). Default
             False.
+        curvature_axes : sequence of int
+            Spatial axes (in layout order) whose second derivative Eᵣ
+            penalises: (0, 1), the Laplacian of the paper, or (0,) or
+            (1,) to drop the penalty along the other axis (extension).
+            Negative axes count from the end. Default (0, 1).
         faithful : bool
             Selects the preset; both presets are the paper's method.
         dtype, device, layout : optional
             See [`Estimator`][optix.Estimator]. The layout must have two
             spatial axes; each group (e.g. channel) gets its own maps.
         """
+        if curvature_axes is not None:
+            curvature_axes = _curvature_axes(curvature_axes)
         super().__init__(dtype=dtype, device=device, layout=layout)
         self._resolve(faithful, locals())
         opt = self.options
@@ -601,6 +641,7 @@ class CIDRE(Estimator):
             # scales are given for a long side of 128 pixels
             "scales": [float(t) * max(h, w) / 128 for t in opt["scales"]],
             "normalize_fit": bool(opt["normalize_fit"]),
+            "curvature_axes": opt["curvature_axes"],
         }
 
         def energy() -> tuple[Tensor, dict[str, Tensor]]:

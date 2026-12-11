@@ -211,6 +211,7 @@ give the same values for every keyword.
 | Keyword | Changes | Faithful value | Recommended value |
 |---|---|---|---|
 | `normalize_fit` | divide $E_f$ by $K$ (the $\lambda$ then weigh $1/K$ as much data); extension | `False` | `False` |
+| `curvature_axes` | spatial axes whose second derivative $E_r$ penalises: `(0, 1)` is the Laplacian; `(0,)` or `(1,)` drops the penalty along the other axis, which leaves $\mathbf{f}$ unregularised there; extension | `(0, 1)` | `(0, 1)` |
 | `lambda_r` | weight of $E_r$ | schedule of Supplementary Note 3 | same |
 | `lambda_z` | weight of $E_z$ | `0.5` | `0.5` |
 
